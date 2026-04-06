@@ -3,4 +3,5 @@ dist/
 server/dist/
 .env
 .env.local
+.claude/
 .DS_Store
