@@ -8,8 +8,10 @@ const allowedHosts = [
   'www.iesdouyin.com',
 ]
 
-export const parseDouyinRequest = z.object({
-  url: z.string().trim().url().refine((value) => {
+function hasAllowedDouyinUrl(input: string): boolean {
+  const matches = input.match(/https:\/\/[^\s]+/g) || []
+
+  return matches.some((value) => {
     try {
       const parsed = new URL(value)
       const hostname = parsed.hostname.toLowerCase()
@@ -17,7 +19,33 @@ export const parseDouyinRequest = z.object({
     } catch {
       return false
     }
-  }, '请输入有效的抖音 HTTPS 链接'),
+  })
+}
+
+export const parseDouyinRequest = z.object({
+  input: z.string().trim().min(1, '请输入抖音分享文本或链接').refine(hasAllowedDouyinUrl, '请输入包含有效抖音 HTTPS 链接的分享文本或链接'),
+})
+
+export const extractDouyinVideoRequest = parseDouyinRequest
+
+export const cleanupDouyinArtifactRequest = z.object({
+  token: z.string().trim()
+    .min(1, '缺少清理凭证')
+    .regex(/^[a-f0-9]{64}$/, '清理凭证格式无效'),
+})
+
+export const proxyDouyinVideoRequestParams = z.object({
+  token: z.string().trim().min(1, '缺少视频代理凭证'),
+})
+
+export const douyinSessionResponseSchema = z.object({
+  status: z.enum(['missing', 'launching', 'qr_ready', 'waiting_for_confirm', 'authenticated', 'expired', 'error']),
+  hasPersistedSession: z.boolean(),
+  qrImageUrl: z.string().optional(),
+  detailCode: z.enum(['missing', 'launching', 'qr_ready', 'waiting_for_confirm', 'authenticated', 'timeout', 'session_expired', 'login_failed']).optional(),
+  message: z.string().optional(),
+  lastAuthenticatedAt: z.string().optional(),
+  lastUsedAt: z.string().optional(),
 })
 
 export const modelExtractResponseSchema = z.object({

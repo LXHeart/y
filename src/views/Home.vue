@@ -9,7 +9,7 @@
             :class="{ active: phase === 'douyin' }"
             @click="phase = 'douyin'"
           >
-            1. 解析抖音
+            1. 提取视频
           </button>
           <button
             class="step-item"
@@ -34,36 +34,63 @@
 
       <template v-if="phase === 'douyin'">
         <div class="glass-card input-card">
-          <label class="input-label">抖音链接</label>
+          <label class="input-label">抖音分享文本或链接</label>
           <textarea
             v-model="douyinUrl"
             class="brief-input"
-            placeholder="粘贴抖音分享链接，用于解析人物、场景和文案信息"
+            placeholder="粘贴抖音 App 复制出来的整段分享文本，或直接粘贴抖音链接"
             rows="4"
             :disabled="parseLoading"
           />
-          <p class="field-hint">先解析视频内容，再决定继续整理剧本或直接生成提示词。</p>
+          <p class="field-hint">
+            先提取可播放视频，右侧可直接在线播放；如需人物、场景和文案，再继续解析内容。
+          </p>
+          <button
+            class="btn-secondary optional-session-toggle"
+            :disabled="parseLoading"
+            @click="showSessionPanel = !showSessionPanel"
+          >
+            {{ showSessionPanel ? '收起登录增强' : '解析失败时再尝试登录增强' }}
+          </button>
         </div>
 
-        <button
-          class="btn-generate"
-          :class="{ loading: parseLoading }"
-          :disabled="parseLoading || !douyinUrl.trim()"
-          @click="handleParseDouyin"
-        >
-          <span v-if="!parseLoading" class="generate-content">
-            <span class="generate-icon">✦</span>
-            解析抖音视频
-          </span>
-          <span v-else class="generate-content">
-            <span class="spinner"></span>
-            解析中...
-          </span>
-        </button>
+        <DouyinSessionPanel
+          v-if="showSessionPanel"
+          :session="douyinSession"
+          :loading="sessionLoading"
+          :error="sessionError"
+          @start="startDouyinSession"
+          @refresh="refreshDouyinSession"
+          @logout="logoutDouyinSession"
+        />
 
-        <button class="btn-secondary" :disabled="parseLoading" @click="handleSkipDouyin">
-          跳过，直接手动创作
-        </button>
+          <button
+            class="btn-generate"
+            :class="{ loading: videoLoading }"
+            :disabled="videoLoading || !douyinUrl.trim()"
+            @click="handleExtractDouyinVideo"
+          >
+            <span v-if="!videoLoading" class="generate-content">
+              <span class="generate-icon">✦</span>
+              提取视频
+            </span>
+            <span v-else class="generate-content">
+              <span class="spinner"></span>
+              提取中...
+            </span>
+          </button>
+
+          <button
+            class="btn-secondary"
+            :disabled="parseLoading || !douyinUrl.trim()"
+            @click="handleParseDouyin"
+          >
+            {{ parseLoading ? '解析中...' : '解析内容' }}
+          </button>
+
+          <button class="btn-secondary" :disabled="videoLoading || parseLoading" @click="handleSkipDouyin">
+            跳过，直接手动创作
+          </button>
       </template>
 
       <template v-else-if="phase === 'script'">
@@ -119,7 +146,7 @@
           v-model:scene="scene"
         />
 
-        <button class="btn-back" @click="phase = parsedData ? 'douyin' : 'script'">
+        <button class="btn-back" @click="phase = parsed ? 'douyin' : 'script'">
           ← 返回上一步
         </button>
 
@@ -148,20 +175,25 @@
     <div class="right-col">
       <template v-if="phase === 'douyin'">
         <DouyinParsePanel
-          :parsed="parsedData"
+          :key="parsedResultKey"
+          :extracted-video="extractedVideo"
+          :video-loading="videoLoading"
+          :video-error="videoError"
+          :parsed="parsed"
           :loading="parseLoading"
           :error="parseError"
           @retry="handleParseDouyin"
+          @cleanup-artifacts="handleCleanupArtifacts"
           @use-for-script="handleUseParsedForScript"
           @use-directly="handleUseParsedDirectly"
         />
 
-        <div v-if="!parseLoading && !parseError && !parsedData" class="empty-state glass-card">
+        <div v-if="!videoLoading && !parseLoading && !videoError && !parseError && !extractedVideo && !parsed" class="empty-state glass-card">
           <div class="empty-icon">🎥</div>
-          <div class="empty-title">抖音链接拆解</div>
+          <div class="empty-title">先提取视频</div>
           <div class="empty-desc">
-            输入抖音链接后，系统会先提取人物、场景和文案信息，<br>
-            再进入后续剧本整理或提示词生成流程。
+            输入抖音分享文本或链接后，先提取可在线播放的视频；<br>
+            如需人物、场景和文案，再继续解析内容。
           </div>
         </div>
       </template>
@@ -251,15 +283,23 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import DouyinParsePanel from '../components/DouyinParsePanel.vue'
+import DouyinSessionPanel from '../components/DouyinSessionPanel.vue'
 import ImageUpload from '../components/ImageUpload.vue'
 import PromptInput from '../components/PromptInput.vue'
 import ResultPanel from '../components/ResultPanel.vue'
 import { useApiConfig } from '../composables/useApiConfig'
 import { useChat } from '../composables/useChat'
 import { useDouyinParse } from '../composables/useDouyinParse'
+import { useDouyinSession } from '../composables/useDouyinSession'
 import { useGenerate } from '../composables/useGenerate'
 import type { ImageItem } from '../composables/useGenerate'
-import type { ParsedCopyInfo, ParsedDouyinPayload, ParsedPersonInfo, ParsedSceneInfo } from '../types/douyin'
+import type {
+  ExtractedDouyinVideoPayload,
+  ParsedCopyInfo,
+  ParsedDouyinPayload,
+  ParsedPersonInfo,
+  ParsedSceneInfo,
+} from '../types/douyin'
 
 type MessageImagePart = {
   type: 'image_url'
@@ -278,10 +318,30 @@ type MessageContentPart = MessageImagePart | MessageTextPart
 const { config: apiConfig } = useApiConfig()
 const { result: generateResult, loading: generateLoading, error: generateError, generate } = useGenerate()
 const { messages: chatMessages, loading: chatLoading, error: chatError, currentReply, send, reset: chatReset } = useChat()
-const { parsed, loading: parseLoading, error: parseError, parse, reset: resetParse } = useDouyinParse()
+const {
+  extractedVideo,
+  videoLoading,
+  videoError,
+  parsed,
+  loading: parseLoading,
+  error: parseError,
+  extractVideo,
+  parse,
+  cleanupArtifacts,
+  reset: resetParse,
+} = useDouyinParse()
+const {
+  state: douyinSession,
+  loading: sessionLoading,
+  error: sessionError,
+  refresh: refreshDouyinSession,
+  start: startDouyinSession,
+  logout: logoutDouyinSession,
+} = useDouyinSession()
 
 const phase = ref<'douyin' | 'script' | 'prompt'>('douyin')
 const generationSource = ref<'manual' | 'douyin'>('manual')
+const showSessionPanel = ref(false)
 const douyinUrl = ref('')
 const images = ref<ImageItem[]>([])
 const brief = ref('')
@@ -294,9 +354,38 @@ const duration = ref(8)
 const ratio = ref<'16:9' | '9:16'>('16:9')
 const scene = ref('不限')
 
-const parsedData = computed(() => parsed.value)
-const canEnterScript = computed(() => Boolean(parsedData.value) || chatStarted.value || brief.value.trim())
-const canEnterPrompt = computed(() => Boolean(parsedData.value) || Boolean(lastAssistantMessage.value) || Boolean(description.value.trim()))
+const parsedResultKey = computed(() => {
+  return JSON.stringify({
+    extractedVideo: extractedVideo.value
+      ? {
+          sourceUrl: extractedVideo.value.sourceUrl,
+          title: extractedVideo.value.title,
+          author: extractedVideo.value.author,
+          videoId: extractedVideo.value.videoId,
+          proxyVideoUrl: extractedVideo.value.proxyVideoUrl,
+        }
+      : null,
+    parsed: parsed.value
+      ? {
+          sourceUrl: parsed.value.sourceUrl,
+          title: parsed.value.title,
+          author: parsed.value.author,
+          rawText: parsed.value.copy.rawText,
+          rawTranscript: parsed.value.rawTranscript,
+          summary: parsed.value.summary,
+          people: parsed.value.people.map((person) => person.name || ''),
+          scenes: parsed.value.scenes.map((scene) => scene.location || scene.setting || ''),
+          parseStatus: parsed.value.parseStatus,
+          artifactId: parsed.value.artifactId,
+          hasRetainedArtifacts: parsed.value.hasRetainedArtifacts,
+          cleanupStatus: parsed.value.cleanupStatus,
+          usedVideoAnalysis: parsed.value.usedVideoAnalysis,
+        }
+      : null,
+  })
+})
+const canEnterScript = computed(() => Boolean(parsed.value) || chatStarted.value || brief.value.trim())
+const canEnterPrompt = computed(() => Boolean(parsed.value) || Boolean(lastAssistantMessage.value) || Boolean(description.value.trim()))
 
 const lastAssistantMessage = computed(() => {
   const msgs = chatMessages.value
@@ -336,6 +425,8 @@ function scrollToBottom(): void {
 }
 
 watch([() => chatMessages.value.length, currentReply], scrollToBottom)
+
+void refreshDouyinSession()
 
 function formatList(items?: string[]): string {
   return items && items.length > 0 ? items.join('、') : '未提取'
@@ -418,9 +509,32 @@ function buildPromptDescription(data: ParsedDouyinPayload): string {
   ].join('\n')
 }
 
+function buildVideoSeed(data: ExtractedDouyinVideoPayload): string {
+  return [
+    `来源链接：${data.sourceUrl}`,
+    `视频标题：${data.title || '未提取'}`,
+    `作者：${data.author || '未提取'}`,
+    '已先完成视频提取，可在右侧直接在线播放。',
+  ].join('\n')
+}
+
+async function handleExtractDouyinVideo(): Promise<void> {
+  const data = await extractVideo(douyinUrl.value)
+  if (!data) {
+    showSessionPanel.value = true
+    return
+  }
+
+  generationSource.value = 'douyin'
+  if (!brief.value.trim()) {
+    brief.value = buildVideoSeed(data)
+  }
+}
+
 async function handleParseDouyin(): Promise<void> {
   const data = await parse(douyinUrl.value)
   if (!data) {
+    showSessionPanel.value = true
     return
   }
 
@@ -435,21 +549,29 @@ function handleSkipDouyin(): void {
 }
 
 function handleUseParsedForScript(): void {
-  if (!parsedData.value) {
+  if (!parsed.value) {
     return
   }
 
-  brief.value = buildScriptSeed(parsedData.value)
+  brief.value = buildScriptSeed(parsed.value)
   phase.value = 'script'
 }
 
 function handleUseParsedDirectly(): void {
-  if (!parsedData.value) {
+  if (!parsed.value) {
     return
   }
 
-  description.value = buildPromptDescription(parsedData.value)
+  description.value = buildPromptDescription(parsed.value)
   phase.value = 'prompt'
+}
+
+async function handleCleanupArtifacts(artifactId: string): Promise<void> {
+  if (!parsed.value?.cleanupToken) {
+    return
+  }
+
+  await cleanupArtifacts(artifactId, parsed.value.cleanupToken)
 }
 
 async function handleStart(): Promise<void> {
@@ -475,8 +597,8 @@ function handleResetChat(): void {
   chatReset()
   chatStarted.value = false
   followUp.value = ''
-  if (parsedData.value) {
-    brief.value = buildScriptSeed(parsedData.value)
+  if (parsed.value) {
+    brief.value = buildScriptSeed(parsed.value)
     return
   }
   brief.value = ''
@@ -494,7 +616,7 @@ async function handleGenerate(): Promise<void> {
     ratio: ratio.value,
     scene: scene.value,
     images: images.value,
-    parsedContext: parsedData.value,
+    parsedContext: parsed.value,
     sourceMode: generationSource.value,
   })
 }
@@ -504,6 +626,7 @@ function handleResetAll(): void {
   chatReset()
   phase.value = 'douyin'
   generationSource.value = 'manual'
+  showSessionPanel.value = false
   douyinUrl.value = ''
   images.value = []
   brief.value = ''
@@ -669,6 +792,10 @@ function handleResetAll(): void {
 .btn-ghost:hover {
   background: rgba(255,255,255,0.05);
   color: var(--text-primary);
+}
+
+.optional-session-toggle {
+  margin-top: 6px;
 }
 
 .btn-back {

@@ -13,7 +13,10 @@ npm run dev:client
 
 1. 复制 `.env.server.example` 为 `.env`
 2. 填入 `MODEL_API_KEY`
-3. 启动：
+3. 如需提高真实正文命中率，可额外配置：
+   - `DOUYIN_SESSION_MODE=cookie_preferred`
+   - `DOUYIN_COOKIE=...`
+4. 启动：
 
 ```bash
 npm run dev:server
@@ -64,7 +67,7 @@ npm start
 ### parseStatus 说明
 
 - `complete`：解析相对完整
-- `challenge_partial`：抖音返回验证页，只拿到部分信息
+- `challenge_partial`：抖音返回验证页，只拿到部分信息；如果已配置 cookie，表示服务端已尝试登录态抓取但仍未拿到真实正文
 - `fallback_partial`：走了兜底解析，基础信息可用但结构化不完整
 
 ### inferredFields 说明
@@ -92,10 +95,47 @@ npm start
 - 文案卖点 / 语气
 - 更细的人设与镜头语言
 
+### 扫码登录会话（推荐）
+
+当前版本支持在前端发起抖音网页扫码登录，但登录态只保存在后端：
+- `GET /api/douyin/session`
+- `POST /api/douyin/session/start`
+- `GET /api/douyin/session/poll`
+- `POST /api/douyin/session/logout`
+
+注意：当前 v1 面向本地单用户工具场景，尚未引入账户体系；如果要部署给多人共用，必须先给这些接口补上鉴权和会话隔离。
+
+推荐配置：
+- `DOUYIN_STORAGE_STATE_PATH=server/.data/douyin-storage-state.json`
+- `DOUYIN_LOGIN_URL=https://www.douyin.com/`
+- `DOUYIN_LOGIN_TIMEOUT_MS=180000`
+- `DOUYIN_DOWNLOAD_TIMEOUT_MS=90000`（真实视频 CDN 下载较慢时建议放宽）
+- `DOUYIN_MEDIA_PROCESS_TIMEOUT_MS=30000`（ffmpeg/ffprobe 处理超时）
+
+说明：
+- 前端只展示二维码和状态，不保存 Douyin cookie 或 storageState
+- 登录成功后，后端会把 Playwright `storageState` 持久化到本地私有文件
+- 解析 `POST /api/douyin/parse` 时会优先复用该登录态
+- 若解析中仍命中挑战页，会将当前登录态标记为失效并清理本地 storageState 文件，随后需要重新扫码登录
+- `server/.data/` 属于敏感本地数据，不能提交到仓库
+
+### Cookie 登录态抓取（兼容兜底）
+
+如果你暂时不走扫码登录，也可以继续在后端 `.env` 中配置：
+- `DOUYIN_SESSION_MODE=cookie_preferred`
+- `DOUYIN_COOKIE=...`
+
+说明：
+- cookie 只放服务端，前端和请求体都不传
+- `cookie_preferred` 会在扫码登录态失效或缺失时，继续尝试 cookie 登录态，再回落匿名链路
+- `cookie_required` 会要求必须配置有效 cookie，否则后端直接报错
+- cookie 属于敏感凭据，不能提交到仓库
+
 ### 已知限制
 
 - 同一条抖音短链在不同时间可能返回不同内容
-- 抖音验证页会导致无法稳定获取真实视频正文
+- 抖音验证页会导致无法稳定获取真实视频正文，即使启用登录态抓取也可能继续命中验证
+- Douyin cookie 可能过期，过期后结果会回退到 partial 或匿名抓取效果
 - 当前 fallback 规则更偏“辅助创作”，不适合当作高精度事实抽取器
 - 还不能保证所有 Douyin 链接都完整解析
 

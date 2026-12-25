@@ -53,14 +53,14 @@ function dynamicProxyPlugin(douyinParseTarget: string): Plugin {
           return
         }
 
-        if (req.url === '/api/douyin/parse') {
+        if (req.url?.startsWith('/api/douyin/')) {
           if (!douyinParseTarget) {
             res.writeHead(503)
             res.end('Missing DOUYIN_PARSE_TARGET environment variable')
             return
           }
 
-          const targetUrl = new URL('/api/douyin/parse', douyinParseTarget)
+          const targetUrl = new URL(req.url, douyinParseTarget)
           proxyRequest(req, res, targetUrl)
           return
         }
